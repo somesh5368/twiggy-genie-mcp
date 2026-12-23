@@ -8,11 +8,12 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import commerce
+from .agent import stream_agent_turn
 from .auth import get_current_user, router as auth_router
 from .db import seed_db
 from .guardrails import GuardrailError
@@ -27,6 +28,11 @@ class CartItemQuantityUpdate(BaseModel):
 class PlaceOrderRequest(BaseModel):
     confirmation_id: str | None = Field(default=None)
     confirmed_high_value: bool = Field(default=False)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    session_id: str | None = Field(default=None, max_length=128)
 
 
 class _NormalizeMCPPathMiddleware:
@@ -206,6 +212,32 @@ def cancel_order_endpoint(
     current_user: UserPublic = Depends(get_current_user),
 ) -> dict[str, Any]:
     return commerce.cancel_order(current_user.id, order_id)
+
+
+# ---------------------------------------------------------------------------
+# AI Chat Agent (SSE streaming)
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/chat", tags=["agent"])
+async def chat_endpoint(
+    payload: ChatRequest,
+    current_user: UserPublic = Depends(get_current_user),
+) -> StreamingResponse:
+    event_stream = stream_agent_turn(
+        current_user,
+        payload.message,
+        session_id=payload.session_id,
+    )
+    return StreamingResponse(
+        event_stream,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # Mount official Streamable HTTP MCP server at /mcp (protected by Bearer auth middleware).

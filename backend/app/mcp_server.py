@@ -315,6 +315,70 @@ def cancel_order(
         return _error_result(exc)
 
 
+# Map of exact MCP tool names -> callable handlers (single source of truth for /mcp and agent.py).
+TOOL_HANDLERS: dict[str, Any] = {
+    "search_restaurants": search_restaurants,
+    "get_menu": get_menu,
+    "add_to_cart": add_to_cart,
+    "view_cart": view_cart,
+    "preview_order": preview_order,
+    "place_order": place_order,
+    "track_order": track_order,
+    "cancel_order": cancel_order,
+}
+
+
+def invoke_tool_for_user(
+    user: UserPublic,
+    tool_name: str,
+    args: dict[str, Any] | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Invoke one of the 8 exact MCP tool handlers strictly scoped to ``user``.
+
+    Returns ``(ok, parsed_json_payload)`` using the exact same ``ContextVar``
+    isolation and guardrail enforcement as the remote ``/mcp`` endpoint.
+    """
+    handler = TOOL_HANDLERS.get(tool_name)
+    if handler is None:
+        return (
+            False,
+            {
+                "ok": False,
+                "error": {
+                    "code": "UNKNOWN_TOOL",
+                    "message": f"Unknown tool '{tool_name}'. Allowed tools: {', '.join(EXPECTED_TOOL_NAMES)}.",
+                },
+            },
+        )
+
+    call_args = args or {}
+    ctx_token = _current_user_var.set(user)
+    try:
+        result = handler(**call_args)
+    except TypeError as exc:
+        return (
+            False,
+            {
+                "ok": False,
+                "error": {
+                    "code": "INVALID_TOOL_ARGUMENTS",
+                    "message": f"Invalid arguments for '{tool_name}': {exc}",
+                },
+            },
+        )
+    except GuardrailError as exc:
+        return False, {"ok": False, "error": exc.to_dict()}
+    finally:
+        _current_user_var.reset(ctx_token)
+
+    ok = not result.is_error
+    text = result.content[0].text if result.content else "{}"
+    payload = json.loads(text)
+    if "ok" not in payload:
+        payload["ok"] = ok
+    return ok, payload
+
+
 # ---------------------------------------------------------------------------
 # ASGI Bearer Auth Middleware & Mounted Streamable HTTP App
 # ---------------------------------------------------------------------------
