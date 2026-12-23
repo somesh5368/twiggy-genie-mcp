@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for Twiggy Genie (Phase 2)."""
+"""FastAPI application entrypoint for Twiggy Genie (Phase 3)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,13 @@ from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import commerce
 from .auth import get_current_user, router as auth_router
 from .db import seed_db
 from .guardrails import GuardrailError
+from .mcp_server import create_streamable_http_app, mcp_asgi_app, mcp_server
 from .models import CartItemAdd, UserPublic
 
 
@@ -27,19 +29,39 @@ class PlaceOrderRequest(BaseModel):
     confirmed_high_value: bool = Field(default=False)
 
 
+class _NormalizeMCPPathMiddleware:
+    """Rewrite exact ``/mcp`` to ``/mcp/`` so clients never hit a 307 redirect."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") == "/mcp":
+            updated = dict(scope)
+            updated["path"] = "/mcp/"
+            updated["raw_path"] = b"/mcp/"
+            await self.app(updated, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     seed_db()
-    yield
+    mcp_asgi_app.set_app(create_streamable_http_app())
+    async with mcp_server.session_manager.run():
+        yield
 
 
 app = FastAPI(
     title="Twiggy Genie API",
-    version="0.2.0",
-    description="Deterministic food-ordering commerce API with strict Python guardrails.",
+    version="0.3.0",
+    description="Deterministic food-ordering commerce API + remote MCP server (/mcp).",
     lifespan=lifespan,
 )
 
+# Order matters: CORSMiddleware is added last so it runs outermost for OPTIONS preflight.
+app.add_middleware(_NormalizeMCPPathMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -184,3 +206,7 @@ def cancel_order_endpoint(
     current_user: UserPublic = Depends(get_current_user),
 ) -> dict[str, Any]:
     return commerce.cancel_order(current_user.id, order_id)
+
+
+# Mount official Streamable HTTP MCP server at /mcp (protected by Bearer auth middleware).
+app.mount("/mcp", mcp_asgi_app)
