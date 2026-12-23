@@ -112,8 +112,8 @@ CREATE TABLE IF NOT EXISTS orders (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
     confirmation_id TEXT UNIQUE REFERENCES order_confirmations(id),
-    status TEXT NOT NULL DEFAULT 'confirmed'
-        CHECK (status IN ('confirmed', 'preparing', 'out_for_delivery', 'delivered', 'cancelled')),
+    status TEXT NOT NULL DEFAULT 'PLACED'
+        CHECK (status IN ('PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED')),
     subtotal INTEGER NOT NULL CHECK (subtotal >= 0),
     delivery_fee INTEGER NOT NULL DEFAULT 0 CHECK (delivery_fee >= 0),
     total_amount INTEGER NOT NULL CHECK (total_amount >= 0),
@@ -182,10 +182,72 @@ def get_db(db_path: Path | str | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _migrate_orders_status_if_needed(conn: sqlite3.Connection) -> None:
+    """Upgrade Phase 1 lowercase orders.status CHECK constraint to lifecycle states."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'"
+    ).fetchone()
+    if row is None or not row["sql"]:
+        return
+    if "'PLACED'" in row["sql"]:
+        return
+    # Recreate orders table with updated CHECK constraint (preserve any existing rows).
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE orders_new (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+                confirmation_id TEXT UNIQUE REFERENCES order_confirmations(id),
+                status TEXT NOT NULL DEFAULT 'PLACED'
+                    CHECK (status IN ('PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED')),
+                subtotal INTEGER NOT NULL CHECK (subtotal >= 0),
+                delivery_fee INTEGER NOT NULL DEFAULT 0 CHECK (delivery_fee >= 0),
+                total_amount INTEGER NOT NULL CHECK (total_amount >= 0),
+                delivery_address TEXT NOT NULL,
+                delivery_lat REAL NOT NULL,
+                delivery_lng REAL NOT NULL,
+                estimated_minutes INTEGER NOT NULL CHECK (estimated_minutes > 0),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO orders_new (
+                id, user_id, restaurant_id, confirmation_id, status,
+                subtotal, delivery_fee, total_amount,
+                delivery_address, delivery_lat, delivery_lng,
+                estimated_minutes, created_at, updated_at
+            )
+            SELECT
+                id, user_id, restaurant_id, confirmation_id,
+                CASE LOWER(status)
+                    WHEN 'confirmed' THEN 'PLACED'
+                    WHEN 'preparing' THEN 'PREPARING'
+                    WHEN 'out_for_delivery' THEN 'OUT_FOR_DELIVERY'
+                    WHEN 'delivered' THEN 'DELIVERED'
+                    WHEN 'cancelled' THEN 'CANCELLED'
+                    ELSE 'PLACED'
+                END,
+                subtotal, delivery_fee, total_amount,
+                delivery_address, delivery_lat, delivery_lng,
+                estimated_minutes, created_at, updated_at
+            FROM orders;
+            DROP TABLE orders;
+            ALTER TABLE orders_new RENAME TO orders;
+            CREATE INDEX IF NOT EXISTS idx_orders_user_created
+                ON orders(user_id, created_at DESC);
+            """
+        )
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")
+
+
 def init_db(db_path: Path | str | None = None) -> None:
     """Create all database tables and indexes if they do not already exist."""
     with get_db(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_orders_status_if_needed(conn)
 
 
 def seed_db(

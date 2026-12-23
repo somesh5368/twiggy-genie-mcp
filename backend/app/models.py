@@ -21,11 +21,12 @@ DietType = Literal["veg", "jain", "eggetarian", "nonveg"]
 VegType = Literal["veg", "egg", "nonveg"]
 ConfirmationStatus = Literal["pending", "confirmed", "consumed", "expired", "cancelled"]
 OrderStatus = Literal[
-    "confirmed",
-    "preparing",
-    "out_for_delivery",
-    "delivered",
-    "cancelled",
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+    "CANCELLED",
 ]
 
 SUPPORTED_CITIES: dict[str, dict[str, float | str]] = {
