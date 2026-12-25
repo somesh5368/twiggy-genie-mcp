@@ -386,6 +386,31 @@ def test_search_restaurants_min_spice_returns_top_dishes(isolated_db: Path) -> N
         assert d["id"].startswith("D")
 
 
+def test_task6_search_spice_price_and_eta_combined(isolated_db: Path) -> None:
+    """Combined filter: spice >= 3, price <= 300, eta <= 35 min, veg, no peanut."""
+    res = commerce.search_restaurants(
+        city="Bengaluru",
+        diet="veg",
+        allergens=["peanut"],
+        max_price=300,
+        min_spice=3,
+        max_eta_minutes=35,
+        open_only=True,
+        user_lat=12.9716,
+        user_lng=77.5946,
+        current_time=NOON_IST,
+    )
+    assert res["count"] > 0
+    for rest in res["restaurants"]:
+        assert rest["top_matching_dishes"]
+        for d in rest["top_matching_dishes"]:
+            assert d["price"] <= 300
+            assert d["spice_level"] >= 3
+            assert d["eta_minutes"] is not None and d["eta_minutes"] <= 35
+            assert d["veg_type"] == "veg"
+            assert "peanut" not in [a.lower() for a in d["allergens"]]
+
+
 # ---------------------------------------------------------------------------
 # 9. Menu tagging, order lifecycle simulation, cancellation, and REST API
 # ---------------------------------------------------------------------------

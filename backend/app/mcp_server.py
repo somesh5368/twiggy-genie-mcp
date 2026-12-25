@@ -144,6 +144,10 @@ def search_restaurants(
         int | None,
         Field(ge=0, le=5, description="Optional minimum dish spice level (0-5; use 3+ for spicy)."),
     ] = None,
+    max_eta_minutes: Annotated[
+        int | None,
+        Field(gt=0, description="Optional maximum total delivery ETA in minutes (prep + travel)."),
+    ] = None,
     exclude_allergens: Annotated[
         list[str] | None,
         Field(
@@ -179,6 +183,7 @@ def search_restaurants(
             min_rating=min_rating,
             max_price=max_price,
             min_spice=min_spice,
+            max_eta_minutes=max_eta_minutes,
             diet=user.diet,
             allergens=merged_allergens,
             open_only=open_only,

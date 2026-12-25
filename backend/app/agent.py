@@ -93,6 +93,11 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
                         "maximum": 5,
                         "description": "Minimum dish spice_level (0-5; use 3 for 'spicy', 4 for 'very spicy').",
                     },
+                    "max_eta_minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum total delivery ETA in minutes (prep + travel).",
+                    },
                     "exclude_allergens": {
                         "type": "array",
                         "items": {"type": "string"},

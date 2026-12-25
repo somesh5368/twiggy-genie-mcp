@@ -227,6 +227,7 @@ def search_restaurants(
     min_rating: float | None = None,
     max_price: int | None = None,
     min_spice: int | None = None,
+    max_eta_minutes: int | None = None,
     diet: str | None = None,
     allergens: list[str] | None = None,
     open_only: bool = False,
@@ -258,12 +259,13 @@ def search_restaurants(
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
 
-        # Preload dishes if filtering by diet/allergens/max_price/min_spice
+        # Preload dishes if filtering by diet/allergens/max_price/min_spice/max_eta_minutes
         need_dish_filter = (
             diet is not None
             or bool(allergens)
             or max_price is not None
             or min_spice is not None
+            or max_eta_minutes is not None
         )
         dishes_by_restaurant: dict[str, list[dict[str, Any]]] = {}
         if need_dish_filter and rows:
@@ -284,12 +286,23 @@ def search_restaurants(
         item = _row_to_restaurant_dict(row, current_time)
 
         if need_dish_filter:
+            travel_for_card = None
+            if user_lat is not None and user_lng is not None:
+                dist_for_card = haversine_km(user_lat, user_lng, item["lat"], item["lng"])
+                travel_for_card = estimate_travel_minutes(dist_for_card)
             r_dishes = dishes_by_restaurant.get(item["id"], [])
             matching_dishes: list[dict[str, Any]] = []
             for dish in r_dishes:
                 if max_price is not None and dish["price"] > max_price:
                     continue
                 if min_spice is not None and dish["spice_level"] < min_spice:
+                    continue
+                dish_eta = (
+                    dish["prep_minutes"] + travel_for_card
+                    if travel_for_card is not None
+                    else dish["prep_minutes"]
+                )
+                if max_eta_minutes is not None and dish_eta > max_eta_minutes:
                     continue
                 if diet is not None:
                     safe, _ = _dish_safety_for_user(diet, allergens or [], dish)
@@ -304,10 +317,6 @@ def search_restaurants(
             if not matching_dishes:
                 continue
             matching_dishes.sort(key=lambda d: (-d["rating"], d["price"], d["id"]))
-            travel_for_card = None
-            if user_lat is not None and user_lng is not None:
-                dist_for_card = haversine_km(user_lat, user_lng, item["lat"], item["lng"])
-                travel_for_card = estimate_travel_minutes(dist_for_card)
             item["matching_dishes_count"] = len(matching_dishes)
             item["top_matching_dishes"] = [
                 {
