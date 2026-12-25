@@ -497,3 +497,38 @@ async def test_task2_place_order_requires_confirmation_id_from_earlier_turn(
     )
     assert res3["tool_calls"][0]["ok"] is True
     assert len(commerce.list_orders(user.id)) == 1
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        # MUST be True (explicit yes in English & Hinglish)
+        ("yes", True),
+        ("yes place it", True),
+        ("confirm", True),
+        ("go ahead and order", True),
+        ("haan order kar do", True),
+        ("haan bilkul, confirm kar do", True),
+        ("pakka bhej do", True),
+        ("no peanuts, yes place it", True),
+        ("without soy, yes confirm the order", True),
+        ("ok place the order", True),
+        ("theek hai order kar do", True),
+        # MUST be False (questions, redirects, modifications, refusals)
+        ("are you sure?", False),
+        ("ok show me chinese instead", False),
+        ("ok add one more dish", False),
+        ("okay what else do you have", False),
+        ("no", False),
+        ("cancel it", False),
+        ("nahi mat karo", False),
+        ("ruko abhi nahi", False),
+        ("yes?", False),
+        ("can you confirm if this has peanuts?", False),
+        ("sure, but wait let me change the dish", False),
+    ],
+)
+def test_task3_english_hinglish_confirmation_detection(
+    message: str, expected: bool
+) -> None:
+    assert agent.user_explicitly_confirmed(message) is expected

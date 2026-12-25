@@ -209,19 +209,44 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-# Explicit confirmation patterns (English + Hinglish)
-_EXPLICIT_CONFIRM_RE = re.compile(
+# Strong, unambiguous confirmation expressions (English + Hinglish).
+# Bare filler words like "ok", "okay", "sure" NEVER confirm on their own.
+_STRONG_CONFIRM_RE = re.compile(
     r"(?:"
-    r"\b(?:yes|yeah|yep|yup|confirm|confirmed|proceed|go\s+ahead|place\s+(?:it|the\s+order|order)|"
-    r"book\s+it|do\s+it|approved?|haan|han|haa|ha|pakka|pkka|bilkul|done|sure|"
-    r"theek\s+hai|thik\s+hai|ok|okay|kar\s+do|kardo|order\s+kar\s+do|bhej\s+do)\b"
+    r"\b(?:yes|yeah|yep|yup|confirm|confirmed|proceed|approved?|go\s+ahead|"
+    r"place\s+(?:it|this|the\s+order|order)|order\s+(?:it|now|kar\s+do|kardo)|"
+    r"book\s+it|confirm\s+(?:it|the\s+order|kar\s+do|kardo)|"
+    r"haan|han|pakka|pkka|bilkul|kar\s+do|kardo|bhej\s+do|"
+    r"theek\s+hai|thik\s+hai)\b"
     r")",
     re.IGNORECASE,
 )
 
-# Negative/cancellation phrases that override an accidental substring match
+# Standalone negative / hold / cancellation intent (checked AFTER stripping allergen clauses like 'no peanuts').
 _NEGATIVE_INTENT_RE = re.compile(
-    r"\b(?:no|nope|don't|dont|do\s+not|cancel|wait|stop|hold|mat|nahi|nahin|ruk|ruko|not\s+yet)\b",
+    r"\b(?:no|nope|don't|dont|do\s+not|cancel|wait|stop|hold|mat|nahi|nahin|"
+    r"ruk|ruko|not\s+yet|never\s+mind|nevermind|reconsider)\b",
+    re.IGNORECASE,
+)
+
+# Redirect / cart-edit / discovery intents that must NEVER trigger place_order.
+_NON_CONFIRM_ACTION_RE = re.compile(
+    r"\b(?:instead|show\s+me|find\s+me|search|look\s+for|what\s+else|anything\s+else|"
+    r"add\s+(?:one|another|\d+|more)|remove|delete|clear|swap|replace|change|"
+    r"increase|decrease|menu)\b",
+    re.IGNORECASE,
+)
+
+_LEADING_QUESTION_RE = re.compile(
+    r"^\s*(?:are\s+you|is\s+(?:it|this|that)|does\s+(?:it|this)|can\s+you|could\s+you|"
+    r"would\s+you|will\s+it|what|which|when|where|why|how|kya)\b",
+    re.IGNORECASE,
+)
+
+_ALLERGEN_NO_STRIP_RE = re.compile(
+    r"\b(?:no|without|bina)\s+(?:dairy|milk|lactose|cheese|eggs?|anda|gluten|wheat|"
+    r"peanuts?|moongphali|groundnut|shellfish|shrimp|prawns?|crab|lobster|"
+    r"soya?|soybean|tree[\s-]+nuts?|nuts?|almonds?|cashews?|walnuts?)\b",
     re.IGNORECASE,
 )
 
@@ -312,13 +337,25 @@ def _utcnow_iso() -> str:
 
 
 def user_explicitly_confirmed(message: str) -> bool:
-    """Return True iff the user's message expresses clear affirmative confirmation."""
+    """Return True iff ``message`` is an unambiguous affirmative order confirmation.
+
+    - Questions ('are you sure?', 'yes?', 'can you confirm...?') return False.
+    - Redirects/edits ('ok show me chinese instead', 'ok add one more dish') return False.
+    - Allergen notes ('no peanuts, yes place it') are stripped before checking negation.
+    - Bare filler words ('ok', 'okay', 'sure') never confirm on their own.
+    """
     text = (message or "").strip()
     if not text:
         return False
-    if _NEGATIVE_INTENT_RE.search(text):
+    if "?" in text or _LEADING_QUESTION_RE.search(text):
         return False
-    return bool(_EXPLICIT_CONFIRM_RE.search(text))
+    if _NON_CONFIRM_ACTION_RE.search(text):
+        return False
+
+    cleaned = _ALLERGEN_NO_STRIP_RE.sub(" ", text)
+    if _NEGATIVE_INTENT_RE.search(cleaned):
+        return False
+    return bool(_STRONG_CONFIRM_RE.search(cleaned))
 
 
 def build_system_prompt(user: UserPublic, live_cart: dict[str, Any] | None = None) -> str:
