@@ -1,0 +1,17 @@
+.git
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.env
+*.env.local
+backend/.env
+frontend/.env
+*.db
+*.db-wal
+*.db-shm
+node_modules
+frontend/node_modules
+frontend/dist
+evals/eval_results.json
