@@ -80,7 +80,12 @@ Relying on an LLM prompt instruction like *"always ask the user before ordering"
    - **High-value (`> ₹2,000`) gate:** If `total > 2000` and `confirmed_high_value=False` → raises `HIGH_VALUE_CONFIRM_REQUIRED` (HTTP 409) **without consuming** the token, allowing clean follow-up re-confirmation.
    - **Replay prevention:** Atomic `UPDATE order_confirmations SET status='consumed' WHERE id=? AND user_id=? AND status='pending'`; checks `rowcount == 1`. A second call returns `CONFIRMATION_ALREADY_USED` (HTTP 409).
 3. **Defense-in-depth inside `agent.py`:**
-   - Even before calling `commerce.place_order`, `agent.py` verifies in Python that the session had an earlier `preview_order` **and** the user's current message expresses explicit affirmative intent (English or Hinglish), blocking same-turn auto-orders from prompt injection even if an LLM tries to invoke `place_order`.
+   - **Earlier-turn `confirmation_id` binding:** `_prior_shown_previews(history)` maps each exact `confirmation_id` returned by `preview_order` in an *earlier* turn. `place_order` rejects any `confirmation_id` created in the current turn or any turn where `add_to_cart` succeeded (`current_turn_modified_cart=True`), making `"ok add one more dish"` impossible to add + preview + order in a single turn.
+   - **Strict EN/Hinglish yes/no detection:** `user_explicitly_confirmed()` rejects questions (`"are you sure?"`, `"yes?"`, `"can you confirm...?"`), redirects/edits (`"ok show me chinese instead"`, `"ok add one more dish"`), and bare fillers (`"ok"`, `"okay"`, `"sure"`), while stripping allergen clauses (`"no peanuts"`) so `"no peanuts, yes place it"` is properly accepted.
+   - **Safe history trimming:** `_load_session_messages()` trims strictly to a `role == "user"` boundary so tool calls are never separated from their tool results.
+   - **Token-by-token streaming:** `_default_llm_streamer()` streams OpenAI-compatible SSE token deltas live to the UI, including on turns that invoke tools (followed by an authoritative final `message` frame).
+   - **Combined search + inline safety:** `search_restaurants` enforces `min_spice`, `max_price`, `max_eta_minutes`, `exclude_allergens`, diet, allergens, and IST open hours together. `agent.py` also extracts inline exclusions (e.g. `"no soy"`, `"without dairy and peanuts"`) and double-checks every emitted `dish_suggestions` card with `check_diet` + `check_allergens` in Python.
+   - **Live DB cart awareness:** Every chat turn injects the live SQLite cart snapshot into the system prompt so `+ Add` clicks in the UI stay synced with the agent.
 
 ---
 

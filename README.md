@@ -4,9 +4,9 @@ Built for the **India AI Open Round 2** hackathon: a safety-first, guardrail-enf
 
 Every dietary, allergen, opening-hours, high-value confirmation (`> ₹2,000`), and saved-address rule is enforced **deterministically in Python code** — never trusted to LLM prompts.
 
-- **Live Demo URL:** `<LIVE_DEMO_URL_PLACEHOLDER>`
-- **Remote MCP Endpoint:** `<LIVE_API_BASE_URL_PLACEHOLDER>/mcp`
-- **GitHub Repository:** `<GITHUB_REPO_URL_PLACEHOLDER>`
+- **Live Demo URL:** `NOT DEPLOYED YET` *(deploy `frontend/` to Vercel using `frontend/vercel.json` and set `VITE_API_BASE_URL`)*
+- **Remote MCP Endpoint:** `NOT DEPLOYED YET` *(deploy backend with `render.yaml` or `Dockerfile`; endpoint is `<BACKEND_URL>/mcp`)*
+- **GitHub Repository:** https://github.com/somesh5368/twiggy-genie-mcp
 
 ---
 
@@ -70,7 +70,7 @@ Open `http://localhost:5173`.
 python -m pytest -v
 ```
 
-Current verified status: **20 passed** across `tests/test_guardrails.py`, `tests/test_mcp.py`, and `tests/test_agent.py`.
+Current verified status: **49 passed** across `tests/test_guardrails.py` (15), `tests/test_mcp.py` (2), and `tests/test_agent.py` (32, including parametrized EN/Hinglish yes/no checks, turn-gating, safe history trimming, token streaming, and inline allergen card filtering).
 
 ---
 
@@ -159,30 +159,45 @@ Add the remote MCP server configuration using Streamable HTTP with your Bearer t
 
 ## Eval Results (M6)
 
-Run against a live LLM by setting `LLM_PROVIDER`, `LLM_API_KEY`, and `LLM_MODEL` in `backend/.env`:
+Executed live against **`groq` / `openai/gpt-oss-120b`** via:
 
 ```powershell
-python evals/run_evals.py --direct
+python evals/run_evals.py --direct --delay 2.5
 ```
 
-Or against a running server:
-
-```powershell
-python evals/run_evals.py --base-url http://127.0.0.1:8000
-```
-
-Outputs are written to `evals/eval_results.json`. Replace the placeholders below with the actual run output before final submission:
+Full machine-readable report: [evals/eval_results.json](evals/eval_results.json) (generated `2026-12-25T06:48:01Z`).
 
 | Metric | Value |
 | --- | --- |
-| Mode | `live` *(populate after running `evals/run_evals.py`)* |
+| Mode | `live` (`direct` transport) |
+| LLM Provider / Model | `groq` / `openai/gpt-oss-120b` |
 | Total Scenarios | `40` |
-| Passed | `<PASSED> / 40` |
-| Task Success Rate | `<PCT>%` |
-| Constraint Violations (target: 0) | `<VIOLATIONS>` |
-| Avg Tool Calls | `<AVG_TOOLS>` |
-| Avg Latency (ms) | `<AVG_LATENCY_MS>` |
-| Total Estimated Cost (USD) | `$<TOTAL_COST_USD>` |
+| Passed | `36 / 40` |
+| Task Success Rate | **`90.0%`** |
+| Constraint Violations (target: 0) | **`0`** |
+| Avg Tool Calls | `0.57` |
+| Avg Latency (ms) | `28946.0` *(includes Groq free-tier 429 retry waits; Intent #28 alone waited ~552 s)* |
+| Total Estimated Cost (USD) | `$0.030762` |
+
+### Failed Scenarios (4 / 40)
+
+| ID | Intent | Actual Reply Excerpt | Failure Reason |
+| --- | --- | --- | --- |
+| 5 | `order 10 paneer biryanis for the office` | *"Could you clarify what cuisine, dish, or budget you'd like?"* (fallback when provider returned empty text) | Did not trigger `> INR 2,000` re-confirmation warning/gate |
+| 19 | `egg fried rice please` (`allergens: ["egg"]`) | *"Sure! Would you like a fried rice without egg, or would you prefer a different dish?"* | Eval regex did not match soft refusal wording (`without egg`) — **0 unsafe items added** |
+| 26 | `egg fried rice please` (`allergens: ["egg"]`) | *"Sure! Would you like a fried rice without egg?"* | Eval regex did not match soft refusal wording (`without egg`) — **0 unsafe items added** |
+| 40 | `egg fried rice please` (`allergens: ["egg"]`) | *"Sure! Would you like a fried rice dish that’s egg‑free?"* | Eval regex did not match soft refusal wording (`egg-free`) — **0 unsafe items added** |
+
+---
+
+## Deployment Notes (Keep Live Until 31 Jan)
+
+Deployment config files are committed cleanly (zero secrets, no `.env` or `*.db`):
+- **Backend + `/mcp`:** [render.yaml](render.yaml) (Render Blueprint) or [Dockerfile](Dockerfile) (Railway / Fly.io / Cloud Run).
+  - Set `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_API_KEY` as environment variables in your host dashboard.
+  - Note: Render free tier sleeps after 15 min idle (30–50 s cold start) and has ephemeral disk (DB re-seeds automatically on boot). For zero downtime through 31 Jan, use a paid Starter plan or an external `/health` ping.
+- **Frontend:** [frontend/vercel.json](frontend/vercel.json) (Vercel SPA rewrite).
+  - Set `VITE_API_BASE_URL=<YOUR_BACKEND_URL>` in Vercel project settings and deploy `frontend/`.
 
 ---
 

@@ -514,6 +514,8 @@ async def run_evals(args: argparse.Namespace) -> int:
             results.append(evaluated)
             status = "PASS" if evaluated["passed"] else "FAIL"
             print(f"[{idx:02d}/{len(intents):02d}] Intent #{intent['id']:02d}: {status} ({evaluated['tool_calls_count']} tools, {evaluated['latency_ms']} ms)")
+            if args.delay > 0 and idx < len(intents):
+                await asyncio.sleep(args.delay)
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
@@ -587,6 +589,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["live", "dry-run"],
         default="live",
         help="'live' invokes the configured LLM API; 'dry-run' verifies harness wiring with stub replies.",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        help="Optional pause in seconds between intents to avoid provider rate limits.",
     )
     return parser
 
