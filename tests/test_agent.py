@@ -63,6 +63,8 @@ def _tc(call_id: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     db_file = tmp_path / "test_agent.db"
     monkeypatch.setenv("DB_PATH", str(db_file))
+    # Keep agent tests deterministic regardless of the local clock (e.g. before 10:00 AM IST).
+    monkeypatch.setattr(commerce, "check_restaurant_open", lambda _r, _t=None: None)
     db.seed_db(db_file)
     return TestClient(app)
 
@@ -364,3 +366,45 @@ def test_missing_api_key_handled_gracefully(
     msg = next(data for name, data in events if name == "message")
     assert "LLM_API_KEY" in msg["content"]
     assert events[-1][0] == "done"
+
+
+def test_inline_allergen_blocks_unsafe_dish_cards(
+    isolated_env: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert agent.extract_inline_allergens("Order Chinese veg, no soy") == ["soy"]
+    assert agent.extract_inline_allergens("soy-free, without dairy and peanuts") == [
+        "dairy",
+        "peanut",
+        "soy",
+    ]
+    assert agent.extract_inline_diet("get me a jain lunch", "veg") == "jain"
+    assert agent.extract_inline_diet("I want non-veg biryani", "nonveg") == "nonveg"
+
+    # Profile only blocks 'peanut', NOT 'soy'. User says 'Order Chinese veg, no soy'.
+    _, token = _eval_user_and_token(isolated_env, diet="veg", allergens=["peanut"])
+
+    step = {"i": 0}
+
+    async def fake_llm(_messages, _tools):
+        step["i"] += 1
+        if step["i"] == 1:
+            return _make_llm_response(
+                tool_calls=[
+                    _tc("s1", "search_restaurants", {"cuisine": "Chinese", "open_only": True})
+                ]
+            )
+        return _make_llm_response(content="Sorry, no soy-free Chinese veg dishes exist.")
+
+    monkeypatch.setattr(agent, "_default_llm_caller", fake_llm)
+    resp = isolated_env.post(
+        "/api/chat",
+        json={"message": "Order Chinese veg, no soy"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    events = _parse_sse_stream(resp.text)
+    event_names = [name for name, _ in events]
+    assert "dish_suggestions" not in event_names
+    tool_res = next(data for name, data in events if name == "tool_result")
+    assert "Found 0 restaurant(s)" in tool_res["summary"]

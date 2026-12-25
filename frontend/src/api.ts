@@ -6,6 +6,7 @@ import type {
   Order,
   OrderPreview,
   SignupPayload,
+  SuggestedDish,
   UserProfile,
 } from "./types";
 
@@ -87,6 +88,21 @@ export function fetchCart(token: string): Promise<CartView> {
   return requestJson<CartView>("/api/cart", { method: "GET" }, token);
 }
 
+export function addCartItemApi(
+  token: string,
+  dishId: string,
+  quantity = 1
+): Promise<CartView> {
+  return requestJson<CartView>(
+    "/api/cart/items",
+    {
+      method: "POST",
+      body: JSON.stringify({ dish_id: dishId, quantity }),
+    },
+    token
+  );
+}
+
 export function updateCartItemQty(
   token: string,
   dishId: string,
@@ -163,6 +179,7 @@ export interface ChatStreamHandlers {
   onToolResult: (data: { name: string; ok: boolean; summary: string }) => void;
   onMessage: (data: { content: string }, isChunk: boolean) => void;
   onCartUpdate: (cart: CartView) => void;
+  onDishSuggestions: (dishes: SuggestedDish[]) => void;
   onDone: (meta: ChatMeta) => void;
 }
 
@@ -242,6 +259,10 @@ export async function streamChatSSE(
       handlers.onMessage({ content: String(parsed.content || "") }, false);
     } else if (eventName === "cart_update") {
       handlers.onCartUpdate(parsed as unknown as CartView);
+    } else if (eventName === "dish_suggestions") {
+      handlers.onDishSuggestions(
+        ((parsed.dishes as SuggestedDish[]) || [])
+      );
     } else if (eventName === "done") {
       handlers.onDone(parsed as unknown as ChatMeta);
     }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  addCartItemApi,
   cancelOrderApi,
   checkHealth,
   clearCartApi,
@@ -8,6 +9,8 @@ import {
   fetchMe,
   fetchOrders,
   loginUser,
+  placeOrderApi,
+  previewOrderApi,
   signupUser,
   streamChatSSE,
   trackOrderApi,
@@ -22,7 +25,9 @@ import type {
   ChatMessage,
   EvalTokenPayload,
   Order,
+  OrderPreview,
   SignupPayload,
+  SuggestedDish,
   ToolTrace,
   UserProfile,
 } from "./types";
@@ -57,6 +62,7 @@ export default function App() {
   const [highValueWarning, setHighValueWarning] = useState(false);
 
   const [cart, setCart] = useState<CartView | null>(null);
+  const [preview, setPreview] = useState<OrderPreview | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [panelBusy, setPanelBusy] = useState(false);
@@ -134,6 +140,7 @@ export default function App() {
     setUser(profile);
     setMessages([]);
     setSessionId(null);
+    setPreview(null);
     setAwaitingConfirm(false);
     setHighValueWarning(false);
   }, []);
@@ -166,6 +173,7 @@ export default function App() {
     setToken(null);
     setUser(null);
     setCart(null);
+    setPreview(null);
     setOrders([]);
     setActiveOrder(null);
     setMessages([]);
@@ -257,6 +265,20 @@ export default function App() {
         onCartUpdate: (updatedCart) => {
           setCart(updatedCart);
         },
+        onDishSuggestions: (dishes) => {
+          patchAssistant((m) => {
+            const existing = m.suggestedDishes || [];
+            const seen = new Set(existing.map((d) => d.id));
+            const merged = [...existing];
+            for (const d of dishes) {
+              if (!seen.has(d.id)) {
+                seen.add(d.id);
+                merged.push(d);
+              }
+            }
+            return { ...m, suggestedDishes: merged.slice(0, 8) };
+          });
+        },
         onDone: (meta) => {
           setSessionId(meta.session_id);
           patchAssistant((m) => ({
@@ -294,12 +316,29 @@ export default function App() {
     }
   };
 
+  const handleAddDish = async (dish: SuggestedDish) => {
+    if (!token) return;
+    setPanelBusy(true);
+    try {
+      const updated = await addCartItemApi(token, dish.id, 1);
+      setCart(updated);
+      setPreview(null);
+      setAwaitingConfirm(false);
+      setHighValueWarning(false);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Could not add dish.");
+    } finally {
+      setPanelBusy(false);
+    }
+  };
+
   const handleUpdateQty = async (dishId: string, quantity: number) => {
     if (!token) return;
     setPanelBusy(true);
     try {
       const updated = await updateCartItemQty(token, dishId, quantity);
       setCart(updated);
+      setPreview(null);
       setAwaitingConfirm(false);
       setHighValueWarning(false);
     } catch (err) {
@@ -315,10 +354,56 @@ export default function App() {
     try {
       const updated = await clearCartApi(token);
       setCart(updated);
+      setPreview(null);
       setAwaitingConfirm(false);
       setHighValueWarning(false);
     } catch (err) {
       showError(err instanceof Error ? err.message : "Failed to clear cart.");
+    } finally {
+      setPanelBusy(false);
+    }
+  };
+
+  const handlePreviewOrder = async () => {
+    if (!token) return;
+    setPanelBusy(true);
+    try {
+      const prev = await previewOrderApi(token);
+      setPreview(prev);
+      setAwaitingConfirm(false);
+      setHighValueWarning(false);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Could not preview order.");
+    } finally {
+      setPanelBusy(false);
+    }
+  };
+
+  const handlePlacePreviewOrder = async (confirmedHighValue: boolean) => {
+    if (!token || !preview) return;
+    setPanelBusy(true);
+    try {
+      const ord = await placeOrderApi(
+        token,
+        preview.confirmation_id,
+        confirmedHighValue
+      );
+      setPreview(null);
+      setActiveOrder(ord);
+      setOrders((prev) => [ord, ...prev.filter((o) => o.id !== ord.id)]);
+      const freshCart = await fetchCart(token);
+      setCart(freshCart);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: makeId("sys"),
+          role: "assistant",
+          content: `**Order placed!** Your order **${ord.id}** (₹${ord.total_amount}) is now **PLACED** — ETA **${ord.estimated_minutes} min**. Track its live progress in the Order Tracker on the right!`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Could not place order.");
     } finally {
       setPanelBusy(false);
     }
@@ -375,15 +460,19 @@ export default function App() {
       )}
 
       <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-5">
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_390px]">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_390px]">
           <ChatPanel
             user={user}
             messages={messages}
+            cartItems={cart?.items || []}
             sending={sending}
+            cartBusy={panelBusy}
             showConfirmBanner={showConfirmBanner}
             isHighValueConfirm={isHighValueConfirm}
             cartTotal={cartTotal}
             onSend={handleSend}
+            onAddDish={handleAddDish}
+            onUpdateQty={handleUpdateQty}
             onClearChat={() => {
               setMessages([]);
               setSessionId(null);
@@ -397,14 +486,15 @@ export default function App() {
           <CartOrderPanel
             user={user}
             cart={cart}
+            preview={preview}
             activeOrder={activeOrder}
             orders={orders}
             busy={panelBusy || sending}
             onUpdateQty={handleUpdateQty}
             onClearCart={handleClearCart}
-            onConfirmFromCart={() =>
-              handleSend("Please preview my order and show the summary before placing it.")
-            }
+            onPreviewOrder={handlePreviewOrder}
+            onCancelPreview={() => setPreview(null)}
+            onPlacePreviewOrder={handlePlacePreviewOrder}
             onRefreshOrder={handleRefreshOrder}
             onCancelOrder={handleCancelOrder}
             onSelectOrder={setActiveOrder}

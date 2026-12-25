@@ -9,20 +9,65 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { ChatMessage, UserProfile } from "../types";
+import type { CartItem, ChatMessage, SuggestedDish, UserProfile } from "../types";
+import { DishCardGrid } from "./DishCardGrid";
 import { ToolTraceList } from "./ToolTraceList";
 
 interface ChatPanelProps {
   user: UserProfile | null;
   messages: ChatMessage[];
+  cartItems: CartItem[];
   sending: boolean;
+  cartBusy: boolean;
   showConfirmBanner: boolean;
   isHighValueConfirm: boolean;
   cartTotal: number;
   onSend: (text: string) => void;
+  onAddDish: (dish: SuggestedDish) => void;
+  onUpdateQty: (dishId: string, quantity: number) => void;
   onClearChat: () => void;
   onQuickDemo: () => void;
   onOpenAuth: () => void;
+}
+
+function renderInlineBold(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function RichMessageText({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/);
+  return (
+    <div className="space-y-1">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} className="h-1" />;
+        // Clean bullet lines
+        if (/^[-*•]\s+/.test(trimmed)) {
+          return (
+            <div key={i} className="flex items-start gap-1.5 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-twiggy-500" />
+              <span>{renderInlineBold(trimmed.replace(/^[-*•]\s+/, ""))}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={i} className="break-words">
+            {renderInlineBold(line)}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 const STARTER_CHIPS = [
@@ -36,11 +81,15 @@ const STARTER_CHIPS = [
 export function ChatPanel({
   user,
   messages,
+  cartItems,
   sending,
+  cartBusy,
   showConfirmBanner,
   isHighValueConfirm,
   cartTotal,
   onSend,
+  onAddDish,
+  onUpdateQty,
   onClearChat,
   onQuickDemo,
   onOpenAuth,
@@ -153,20 +202,38 @@ export function ChatPanel({
               className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
             >
               <div
-                className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                className={`rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                   msg.role === "user"
-                    ? "bg-slate-900 text-white rounded-br-md shadow-sm"
-                    : "bg-slate-100/80 text-slate-900 border border-slate-200/70 rounded-bl-md"
+                    ? "max-w-[85%] bg-slate-900 text-white rounded-br-md shadow-sm"
+                    : msg.suggestedDishes && msg.suggestedDishes.length > 0
+                      ? "w-full max-w-[96%] bg-slate-100/75 text-slate-900 border border-slate-200/80 rounded-bl-md"
+                      : "max-w-[88%] bg-slate-100/80 text-slate-900 border border-slate-200/70 rounded-bl-md"
                 }`}
               >
                 {msg.content ? (
-                  <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                  msg.role === "user" ? (
+                    <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                  ) : (
+                    <RichMessageText content={msg.content} />
+                  )
                 ) : msg.isStreaming ? (
                   <span className="inline-flex items-center gap-2 text-xs text-slate-500">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-twiggy-500" />
                     Thinking &amp; running tools...
                   </span>
                 ) : null}
+
+                {msg.role === "assistant" &&
+                  msg.suggestedDishes &&
+                  msg.suggestedDishes.length > 0 && (
+                    <DishCardGrid
+                      dishes={msg.suggestedDishes}
+                      cartItems={cartItems}
+                      busy={cartBusy || sending}
+                      onAddDish={onAddDish}
+                      onUpdateQty={onUpdateQty}
+                    />
+                  )}
 
                 {msg.role === "assistant" && msg.toolTraces && (
                   <ToolTraceList traces={msg.toolTraces} />

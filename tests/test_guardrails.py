@@ -350,6 +350,42 @@ def test_fuzzy_lookup_spice_house_7_graceful(client: TestClient) -> None:
     assert body["match_type"] in ("fuzzy", "none")
 
 
+def test_search_restaurants_explains_closed_hours(isolated_db: Path) -> None:
+    before_open = datetime(2026, 12, 25, 9, 50, tzinfo=IST)
+    res = commerce.search_restaurants(
+        city="Bengaluru",
+        diet="veg",
+        allergens=["peanut"],
+        max_price=300,
+        open_only=True,
+        current_time=before_open,
+    )
+    assert res["count"] == 0
+    assert res["closed_matches_count"] > 0
+    assert res["earliest_opening"] == "10:00"
+    assert res["current_time_ist"] == "09:50 IST"
+    assert "10:00" in (res["note"] or "")
+
+
+def test_search_restaurants_min_spice_returns_top_dishes(isolated_db: Path) -> None:
+    res = commerce.search_restaurants(
+        city="Bengaluru",
+        diet="veg",
+        allergens=["peanut"],
+        max_price=300,
+        min_spice=3,
+        open_only=True,
+        current_time=NOON_IST,
+    )
+    assert res["count"] > 0
+    first = res["restaurants"][0]
+    assert first["top_matching_dishes"]
+    for d in first["top_matching_dishes"]:
+        assert d["price"] <= 300
+        assert d["spice_level"] >= 3
+        assert d["id"].startswith("D")
+
+
 # ---------------------------------------------------------------------------
 # 9. Menu tagging, order lifecycle simulation, cancellation, and REST API
 # ---------------------------------------------------------------------------

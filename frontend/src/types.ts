@@ -160,6 +160,22 @@ export interface ToolTrace {
   summary?: string;
 }
 
+export interface SuggestedDish {
+  id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  price: number;
+  spice_level: number;
+  prep_minutes: number;
+  eta_minutes: number | null;
+  distance_km: number | null;
+  rating: number;
+  veg_type: VegType;
+  jain_friendly: boolean;
+}
+
 export interface ChatMeta {
   session_id: string;
   tool_calls_count: number;
@@ -172,6 +188,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   toolTraces?: ToolTrace[];
+  suggestedDishes?: SuggestedDish[];
   meta?: ChatMeta;
   isStreaming?: boolean;
   timestamp: string;

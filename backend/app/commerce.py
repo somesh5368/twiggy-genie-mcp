@@ -28,6 +28,7 @@ from typing import Any
 
 from .db import get_db
 from .guardrails import (
+    IST,
     GuardrailError,
     check_allergens,
     check_diet,
@@ -225,6 +226,7 @@ def search_restaurants(
     query: str | None = None,
     min_rating: float | None = None,
     max_price: int | None = None,
+    min_spice: int | None = None,
     diet: str | None = None,
     allergens: list[str] | None = None,
     open_only: bool = False,
@@ -232,7 +234,7 @@ def search_restaurants(
     user_lng: float | None = None,
     current_time: datetime | None = None,
 ) -> dict[str, Any]:
-    """Search restaurants with optional dietary, allergen, price, open, and fuzzy matching.
+    """Search restaurants with optional dietary, allergen, price, spice, open, and fuzzy matching.
 
     Never crashes when a restaurant name (e.g. ``"Spice House 7"``) does not exist;
     returns ``match_type='fuzzy'`` with close candidates or ``match_type='none'``.
@@ -256,8 +258,13 @@ def search_restaurants(
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
 
-        # Preload dishes if filtering by diet/allergens/max_price
-        need_dish_filter = diet is not None or bool(allergens) or max_price is not None
+        # Preload dishes if filtering by diet/allergens/max_price/min_spice
+        need_dish_filter = (
+            diet is not None
+            or bool(allergens)
+            or max_price is not None
+            or min_spice is not None
+        )
         dishes_by_restaurant: dict[str, list[dict[str, Any]]] = {}
         if need_dish_filter and rows:
             rids = [r["id"] for r in rows]
@@ -272,16 +279,17 @@ def search_restaurants(
                 )
 
     candidates: list[dict[str, Any]] = []
+    closed_matching_hours: list[str] = []
     for row in rows:
         item = _row_to_restaurant_dict(row, current_time)
-        if open_only and not item["is_open_now"]:
-            continue
 
         if need_dish_filter:
             r_dishes = dishes_by_restaurant.get(item["id"], [])
-            matching_safe_count = 0
+            matching_dishes: list[dict[str, Any]] = []
             for dish in r_dishes:
                 if max_price is not None and dish["price"] > max_price:
+                    continue
+                if min_spice is not None and dish["spice_level"] < min_spice:
                     continue
                 if diet is not None:
                     safe, _ = _dish_safety_for_user(diet, allergens or [], dish)
@@ -292,10 +300,39 @@ def search_restaurants(
                         check_allergens(allergens, dish)
                     except GuardrailError:
                         continue
-                matching_safe_count += 1
-            if matching_safe_count == 0:
+                matching_dishes.append(dish)
+            if not matching_dishes:
                 continue
-            item["matching_dishes_count"] = matching_safe_count
+            matching_dishes.sort(key=lambda d: (-d["rating"], d["price"], d["id"]))
+            travel_for_card = None
+            if user_lat is not None and user_lng is not None:
+                dist_for_card = haversine_km(user_lat, user_lng, item["lat"], item["lng"])
+                travel_for_card = estimate_travel_minutes(dist_for_card)
+            item["matching_dishes_count"] = len(matching_dishes)
+            item["top_matching_dishes"] = [
+                {
+                    "id": d["id"],
+                    "name": d["name"],
+                    "price": d["price"],
+                    "spice_level": d["spice_level"],
+                    "prep_minutes": d["prep_minutes"],
+                    "eta_minutes": (
+                        d["prep_minutes"] + travel_for_card
+                        if travel_for_card is not None
+                        else None
+                    ),
+                    "rating": d["rating"],
+                    "veg_type": d["veg_type"],
+                    "jain_friendly": d["jain_friendly"],
+                    "allergens": d["allergens"],
+                }
+                for d in matching_dishes[:3]
+            ]
+
+        if open_only and not item["is_open_now"]:
+            if item["is_open"] and item["open_hours"]:
+                closed_matching_hours.append(item["open_hours"])
+            continue
 
         if user_lat is not None and user_lng is not None:
             dist = haversine_km(user_lat, user_lng, item["lat"], item["lng"])
@@ -307,6 +344,9 @@ def search_restaurants(
     match_type = "all"
     note: str | None = None
     results = candidates
+    now_ist = _ensure_utc(current_time).astimezone(IST)
+    current_time_ist = now_ist.strftime("%H:%M IST")
+    earliest_opening: str | None = None
 
     if query and query.strip():
         q = query.strip()
@@ -347,11 +387,27 @@ def search_restaurants(
             match_type = "none"
             note = f"No restaurant matching '{q}' was found."
 
+    if len(results) == 0 and open_only and closed_matching_hours:
+        unique_hours = sorted(set(closed_matching_hours))
+        open_times = sorted(h.split("-", 1)[0].strip() for h in unique_hours if "-" in h)
+        earliest_opening = open_times[0] if open_times else None
+        hours_preview = ", ".join(unique_hours[:3])
+        note = (
+            f"0 restaurants are currently open at {current_time_ist}. "
+            f"However, {len(closed_matching_hours)} matching restaurant(s) exist and are "
+            f"simply outside operating hours ({hours_preview}). "
+            f"Earliest opening time: {earliest_opening or 'check open_hours'} IST. "
+            "Inform the user about opening hours instead of blaming price, spice, or allergens."
+        )
+
     return {
         "restaurants": results,
         "count": len(results),
         "match_type": match_type,
         "note": note,
+        "current_time_ist": current_time_ist,
+        "closed_matches_count": len(closed_matching_hours),
+        "earliest_opening": earliest_opening,
     }
 
 

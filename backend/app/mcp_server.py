@@ -140,6 +140,19 @@ def search_restaurants(
         int | None,
         Field(gt=0, description="Keep restaurants having at least one safe dish at or below this price (INR)."),
     ] = None,
+    min_spice: Annotated[
+        int | None,
+        Field(ge=0, le=5, description="Optional minimum dish spice level (0-5; use 3+ for spicy)."),
+    ] = None,
+    exclude_allergens: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "Additional allergens to exclude for THIS query beyond the user's saved profile "
+                "(e.g. ['soy'] when user says 'no soy'). Always unioned with user.allergens."
+            )
+        ),
+    ] = None,
     open_only: Annotated[
         bool,
         Field(description="If true, only include restaurants currently open (handles overnight hours)."),
@@ -152,14 +165,22 @@ def search_restaurants(
     """
     try:
         user = _require_user()
+        merged_allergens = sorted(
+            {
+                a.strip().lower()
+                for a in [*user.allergens, *(exclude_allergens or [])]
+                if str(a).strip()
+            }
+        )
         result = commerce.search_restaurants(
             city=city if city is not None else user.city,
             cuisine=cuisine,
             query=query,
             min_rating=min_rating,
             max_price=max_price,
+            min_spice=min_spice,
             diet=user.diet,
-            allergens=user.allergens,
+            allergens=merged_allergens,
             open_only=open_only,
             user_lat=user.lat,
             user_lng=user.lng,
