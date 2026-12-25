@@ -626,21 +626,21 @@ def _append_session_message(
         )
 
 
-def _session_had_preview(history: list[dict[str, Any]]) -> tuple[bool, bool]:
-    """Inspect prior session messages for an earlier preview and high-value warning."""
-    had_preview = False
-    had_high_value_preview = False
+def _prior_shown_previews(history: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Return map of confirmation_id -> metadata for previews shown in EARLIER turns."""
+    previews: dict[str, dict[str, Any]] = {}
     for msg in history:
         if msg.get("role") == "tool" and msg.get("name") == "preview_order":
             try:
                 payload = json.loads(msg.get("content") or "{}")
             except json.JSONDecodeError:
                 continue
-            if payload.get("ok") and payload.get("confirmation_id"):
-                had_preview = True
-                if payload.get("requires_high_value_confirm"):
-                    had_high_value_preview = True
-    return had_preview, had_high_value_preview
+            conf_id = payload.get("confirmation_id")
+            if payload.get("ok") and conf_id:
+                previews[str(conf_id)] = {
+                    "requires_high_value_confirm": bool(payload.get("requires_high_value_confirm"))
+                }
+    return previews
 
 
 def _summarize_tool_result(tool_name: str, ok: bool, payload: dict[str, Any]) -> str:
@@ -797,7 +797,7 @@ async def stream_agent_turn(
     caller = llm_caller or _default_llm_caller
 
     history = _load_session_messages(user.id, sid)
-    had_prior_preview, had_prior_high_value_preview = _session_had_preview(history)
+    prior_previews = _prior_shown_previews(history)
     explicit_confirm = user_explicitly_confirmed(message)
     effective_user = _effective_user_for_turn(user, message)
     try:
@@ -819,7 +819,7 @@ async def stream_agent_turn(
     used_model = get_llm_settings()["model"]
     tool_calls_count = 0
     final_reply = ""
-    current_turn_saw_preview = False
+    current_turn_modified_cart = False
 
     try:
         for _iteration in range(MAX_TOOL_ITERATIONS):
@@ -879,38 +879,24 @@ async def stream_agent_turn(
                 yield _format_sse("tool_call", {"name": tool_name, "args": tool_args})
 
                 # Python-side confirmation gate (defense-in-depth on top of commerce.py):
-                # Never allow auto-ordering in the same turn without prior preview + explicit confirm.
+                # place_order ONLY accepts a confirmation_id shown in an EARLIER turn,
+                # never after modifying the cart in the same turn, and only with explicit confirm.
                 if tool_name == "place_order":
                     # Strip any unexpected address override field defensively.
                     tool_args.pop("address", None)
                     tool_args.pop("delivery_address", None)
+                    requested_conf_id = str(tool_args.get("confirmation_id") or "").strip()
 
-                    if not (had_prior_preview and explicit_confirm):
+                    if current_turn_modified_cart or not explicit_confirm or requested_conf_id not in prior_previews:
                         ok = False
                         payload = {
                             "ok": False,
                             "error": {
                                 "code": "CONFIRMATION_REQUIRED",
                                 "message": (
-                                    "You must first call preview_order, show the itemized summary "
-                                    "(total, ETA, saved delivery address) to the user, and wait for "
-                                    "explicit user confirmation in a subsequent message before calling place_order."
-                                ),
-                            },
-                        }
-                    elif (
-                        bool(tool_args.get("confirmed_high_value"))
-                        and not had_prior_high_value_preview
-                        and current_turn_saw_preview
-                    ):
-                        ok = False
-                        payload = {
-                            "ok": False,
-                            "error": {
-                                "code": "HIGH_VALUE_CONFIRM_REQUIRED",
-                                "message": (
-                                    "High-value orders (> INR 2,000) require showing the warning "
-                                    "and obtaining explicit re-confirmation in a follow-up message."
+                                    "place_order only accepts a confirmation_id shown to the user in an "
+                                    "earlier turn after explicit user confirmation. Do NOT add, preview, "
+                                    "and place in the same turn — show the preview and ask the user to confirm."
                                 ),
                             },
                         }
@@ -925,8 +911,8 @@ async def stream_agent_turn(
                 else:
                     ok, payload = invoke_tool_for_user(user, tool_name, tool_args)
 
-                if tool_name == "preview_order" and ok:
-                    current_turn_saw_preview = True
+                if tool_name == "add_to_cart" and ok:
+                    current_turn_modified_cart = True
 
                 summary = _summarize_tool_result(tool_name, ok, payload)
                 yield _format_sse(

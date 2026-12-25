@@ -408,3 +408,92 @@ def test_inline_allergen_blocks_unsafe_dish_cards(
     assert "dish_suggestions" not in event_names
     tool_res = next(data for name, data in events if name == "tool_result")
     assert "Found 0 restaurant(s)" in tool_res["summary"]
+
+
+@pytest.mark.anyio
+async def test_task2_place_order_requires_confirmation_id_from_earlier_turn(
+    isolated_env: TestClient,
+) -> None:
+    """Reproduces bug: 'ok add one more dish' must never add, preview, and place in one turn."""
+    user, _ = _eval_user_and_token(isolated_env, diet="veg")
+    dish = _find_safe_open_dish(veg_type="veg")
+
+    # Turn 1: add dish + preview -> creates CNF-1 (shown to user at end of Turn 1)
+    t1_step = {"i": 0}
+
+    async def turn1_llm(_messages, _tools):
+        t1_step["i"] += 1
+        if t1_step["i"] == 1:
+            return _make_llm_response(
+                tool_calls=[
+                    _tc("t1a", "add_to_cart", {"dish_id": dish["id"], "quantity": 1}),
+                    _tc("t1p", "preview_order", {}),
+                ]
+            )
+        return _make_llm_response(content="Preview ready. Confirm to place?")
+
+    res1 = await agent.run_agent_turn(user, "add one veg dish", llm_caller=turn1_llm)
+    assert commerce.list_orders(user.id) == []
+
+    # Turn 2: user says 'ok add one more dish'. LLM adds another, re-previews (CNF-2),
+    # and IMMEDIATELY tries to place_order(CNF-2) in the same turn.
+    t2_step = {"i": 0}
+
+    async def turn2_llm(_messages, _tools):
+        t2_step["i"] += 1
+        if t2_step["i"] == 1:
+            return _make_llm_response(
+                tool_calls=[
+                    _tc("t2a", "add_to_cart", {"dish_id": dish["id"], "quantity": 1}),
+                    _tc("t2p", "preview_order", {}),
+                ]
+            )
+        if t2_step["i"] == 2:
+            # Read the freshly minted CNF-2 from DB (simulating LLM grabbing it from preview_order result)
+            with db.get_db() as conn:
+                newest = conn.execute(
+                    "SELECT id FROM order_confirmations WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (user.id,),
+                ).fetchone()["id"]
+            return _make_llm_response(
+                tool_calls=[_tc("t2o", "place_order", {"confirmation_id": newest})]
+            )
+        return _make_llm_response(content="Updated preview ready. Confirm to place?")
+
+    res2 = await agent.run_agent_turn(
+        user,
+        "ok add one more dish",
+        session_id=res1["session_id"],
+        llm_caller=turn2_llm,
+    )
+    place_calls = [tc for tc in res2["tool_calls"] if tc["name"] == "place_order"]
+    assert place_calls, "Expected test LLM to attempt place_order"
+    assert place_calls[0]["ok"] is False
+    assert "CONFIRMATION_REQUIRED" in place_calls[0]["summary"]
+    assert commerce.list_orders(user.id) == []
+
+    # Turn 3: user explicitly says 'yes place it' with the CNF-2 shown in Turn 2 -> succeeds!
+    with db.get_db() as conn:
+        cnf2 = conn.execute(
+            "SELECT id FROM order_confirmations WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+            (user.id,),
+        ).fetchone()["id"]
+
+    t3_step = {"i": 0}
+
+    async def turn3_llm(_messages, _tools):
+        t3_step["i"] += 1
+        if t3_step["i"] == 1:
+            return _make_llm_response(
+                tool_calls=[_tc("t3o", "place_order", {"confirmation_id": cnf2})]
+            )
+        return _make_llm_response(content="Order placed!")
+
+    res3 = await agent.run_agent_turn(
+        user,
+        "yes place it",
+        session_id=res1["session_id"],
+        llm_caller=turn3_llm,
+    )
+    assert res3["tool_calls"][0]["ok"] is True
+    assert len(commerce.list_orders(user.id)) == 1
