@@ -4,8 +4,9 @@ Built for the **India AI Open Round 2** hackathon: a safety-first, guardrail-enf
 
 Every dietary, allergen, opening-hours, high-value confirmation (`> ₹2,000`), and saved-address rule is enforced **deterministically in Python code** — never trusted to LLM prompts.
 
-- **Live Demo URL:** `NOT DEPLOYED YET` *(deploy `frontend/` to Vercel using `frontend/vercel.json` and set `VITE_API_BASE_URL`)*
-- **Remote MCP Endpoint:** `NOT DEPLOYED YET` *(deploy backend with `render.yaml` or `Dockerfile`; endpoint is `<BACKEND_URL>/mcp`)*
+- **Live Demo URL:** https://twiggy-genie-mcp-gamma.vercel.app
+- **Backend API URL:** https://twiggy-genie-mcp-chr9.onrender.com
+- **Remote MCP Endpoint:** `https://twiggy-genie-mcp-chr9.onrender.com/mcp`
 - **GitHub Repository:** https://github.com/somesh5368/twiggy-genie-mcp
 
 ---
