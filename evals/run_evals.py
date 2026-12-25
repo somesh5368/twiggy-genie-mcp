@@ -154,8 +154,10 @@ async def _run_http_chat(
                 elif line == "" and data_lines:
                     payload = json.loads("\n".join(data_lines))
                     data_lines = []
-                    if event_name in ("token", "message"):
+                    if event_name == "token":
                         reply_parts.append(str(payload.get("content", "")))
+                    elif event_name == "message":
+                        reply_parts = [str(payload.get("content", ""))]
                     elif event_name == "tool_call":
                         pending.append({"name": payload.get("name"), "args": payload.get("args", {})})
                     elif event_name == "tool_result":

@@ -520,6 +520,120 @@ async def _default_llm_caller(
     return data
 
 
+def _iter_token_chunks(text: str) -> list[str]:
+    """Split a reply into word+whitespace chunks for smooth token SSE emission."""
+    if not text:
+        return []
+    return re.findall(r"\S+\s*|\s+", text)
+
+
+async def _default_llm_streamer(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream tokens and tool_call deltas live from an OpenAI-compatible SSE endpoint."""
+    settings = get_llm_settings()
+    if not settings["api_key"]:
+        raise RuntimeError(
+            f"LLM_API_KEY is not configured for provider '{settings['provider']}'. "
+            "Set LLM_PROVIDER, LLM_API_KEY, and optionally LLM_MODEL in backend/.env."
+        )
+
+    headers = {
+        "Authorization": f"Bearer {settings['api_key']}",
+        "Content-Type": "application/json",
+    }
+    body: dict[str, Any] = {
+        "model": settings["model"],
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+        "temperature": 0.2,
+        "stream": True,
+    }
+
+    content_parts: list[str] = []
+    tc_map: dict[int, dict[str, Any]] = {}
+    usage: dict[str, Any] = {}
+    used_model = settings["model"]
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        for attempt in range(LLM_MAX_RETRIES + 1):
+            async with client.stream("POST", settings["url"], headers=headers, json=body) as resp:
+                if resp.status_code in (429, 503) and attempt < LLM_MAX_RETRIES:
+                    retry_after = resp.headers.get("retry-after")
+                    try:
+                        wait_s = min(10.0, float(retry_after)) if retry_after else (1.5 * (attempt + 1))
+                    except ValueError:
+                        wait_s = 1.5 * (attempt + 1)
+                    await asyncio.sleep(wait_s)
+                    continue
+                if resp.status_code == 429:
+                    raise RuntimeError(
+                        "LLM rate limit reached (429 Too Many Requests). "
+                        "Please wait a few seconds and try again."
+                    )
+                resp.raise_for_status()
+
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    used_model = chunk.get("model") or used_model
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+
+                    if delta.get("content"):
+                        piece = str(delta["content"])
+                        content_parts.append(piece)
+                        yield {"type": "token", "content": piece}
+
+                    for tc_delta in delta.get("tool_calls") or []:
+                        idx = int(tc_delta.get("index", 0))
+                        entry = tc_map.setdefault(
+                            idx,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if tc_delta.get("id"):
+                            entry["id"] = tc_delta["id"]
+                        fn_delta = tc_delta.get("function") or {}
+                        if fn_delta.get("name"):
+                            entry["function"]["name"] += fn_delta["name"]
+                        if fn_delta.get("arguments"):
+                            entry["function"]["arguments"] += fn_delta["arguments"]
+                break
+
+    full_content = "".join(content_parts)
+    if not usage:
+        prompt_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+        usage = {
+            "prompt_tokens": max(1, prompt_chars // 4),
+            "completion_tokens": max(1, len(full_content) // 4) if full_content else 0,
+        }
+    tool_calls = [tc_map[k] for k in sorted(tc_map)]
+    yield {
+        "type": "done",
+        "content": full_content,
+        "tool_calls": tool_calls,
+        "usage": usage,
+        "model": used_model,
+    }
+
+
 def _compact_tool_payload_for_llm(tool_name: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Shrink verbose tool outputs before storing in LLM history to prevent 429 TPM spikes."""
     if not payload.get("ok"):
@@ -829,6 +943,9 @@ def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
 
 
+_ORIGINAL_DEFAULT_LLM_CALLER = _default_llm_caller
+
+
 # ---------------------------------------------------------------------------
 # Agent Turn Execution (streaming SSE + non-streaming helper for evals)
 # ---------------------------------------------------------------------------
@@ -872,23 +989,44 @@ async def stream_agent_turn(
     current_turn_modified_cart = False
 
     try:
+        use_live_stream = llm_caller is None and _default_llm_caller is _ORIGINAL_DEFAULT_LLM_CALLER
         for _iteration in range(MAX_TOOL_ITERATIONS):
-            response = await caller(messages, OPENAI_TOOLS)
-            used_model = response.get("_model", used_model)
+            content_parts: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            usage: dict[str, Any] = {}
+            streamed_any_token = False
 
-            usage = response.get("usage") or {}
+            if use_live_stream:
+                async for event in _default_llm_streamer(messages, OPENAI_TOOLS):
+                    if event["type"] == "token":
+                        piece = event["content"]
+                        content_parts.append(piece)
+                        streamed_any_token = True
+                        yield _format_sse("token", {"content": piece})
+                    elif event["type"] == "done":
+                        used_model = event.get("model") or used_model
+                        usage = event.get("usage") or {}
+                        tool_calls = event.get("tool_calls") or []
+                content_text = "".join(content_parts)
+            else:
+                response = await caller(messages, OPENAI_TOOLS)
+                used_model = response.get("_model", used_model)
+                usage = response.get("usage") or {}
+                choice = (response.get("choices") or [{}])[0]
+                assistant_msg = choice.get("message") or {}
+                content_text = assistant_msg.get("content") or ""
+                tool_calls = assistant_msg.get("tool_calls") or []
+
             total_prompt_tokens += int(usage.get("prompt_tokens") or 0)
             total_completion_tokens += int(usage.get("completion_tokens") or 0)
-
-            choice = (response.get("choices") or [{}])[0]
-            assistant_msg = choice.get("message") or {}
-            content_text = assistant_msg.get("content") or ""
-            tool_calls = assistant_msg.get("tool_calls") or []
 
             if not tool_calls:
                 final_reply = content_text.strip() or (
                     "Could you clarify what cuisine, dish, or budget you'd like?"
                 )
+                if not streamed_any_token:
+                    for piece in _iter_token_chunks(final_reply):
+                        yield _format_sse("token", {"content": piece})
                 _append_session_message(user.id, sid, role="assistant", content=final_reply)
                 yield _format_sse("message", {"content": final_reply})
                 break
@@ -1065,8 +1203,10 @@ async def run_agent_turn(
         llm_caller=llm_caller,
     ):
         ev, data = _parse_sse_block(frame)
-        if ev in ("token", "message"):
+        if ev == "token":
             reply_parts.append(str(data.get("content", "")))
+        elif ev == "message":
+            reply_parts = [str(data.get("content", ""))]
         elif ev == "tool_call":
             pending_calls.append({"name": data["name"], "args": data.get("args", {})})
         elif ev == "tool_result":

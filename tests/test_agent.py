@@ -579,3 +579,34 @@ def test_task4_history_trimming_starts_at_user_and_keeps_tool_pairs(
             assert msg["tool_call_id"] in pending_tc_ids, "Orphan tool result without preceding tool_call"
             pending_tc_ids.discard(msg["tool_call_id"])
     assert not pending_tc_ids, f"Unpaired tool_calls left in history: {pending_tc_ids}"
+
+
+def test_task5_streams_token_events_including_tool_turns(
+    isolated_env: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces bug: chat replies were emitted as a single 'message' instead of live 'token' deltas."""
+    _, token = _eval_user_and_token(isolated_env, diet="veg")
+    dish = _find_safe_open_dish(veg_type="veg")
+
+    step = {"i": 0}
+
+    async def fake_llm(_messages, _tools):
+        step["i"] += 1
+        if step["i"] == 1:
+            return _make_llm_response(
+                tool_calls=[_tc("s1", "add_to_cart", {"dish_id": dish["id"], "quantity": 1})]
+            )
+        return _make_llm_response(content="Added your dish to the cart!")
+
+    monkeypatch.setattr(agent, "_default_llm_caller", fake_llm)
+    resp = isolated_env.post(
+        "/api/chat",
+        json={"message": "add that dish"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    events = _parse_sse_stream(resp.text)
+    token_events = [data["content"] for name, data in events if name == "token"]
+    assert len(token_events) >= 2, f"Expected multiple streamed token events, got events={[n for n, _ in events]}"
+    assert "".join(token_events).strip() == "Added your dish to the cart!"
