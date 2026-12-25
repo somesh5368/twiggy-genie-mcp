@@ -532,3 +532,50 @@ def test_task3_english_hinglish_confirmation_detection(
     message: str, expected: bool
 ) -> None:
     assert agent.user_explicitly_confirmed(message) is expected
+
+
+def test_task4_history_trimming_starts_at_user_and_keeps_tool_pairs(
+    isolated_env: TestClient,
+) -> None:
+    """Reproduces bug: raw rows[-N:] can start on a tool message or orphan tool_call_id."""
+    user, _ = _eval_user_and_token(isolated_env, diet="veg")
+    sid = "trim-test"
+
+    # Build a history longer than MAX_HISTORY_MESSAGES where cutting at -14 lands mid-tool-sequence.
+    # Turn 1: user + assistant(tool_calls=[c1, c2]) + tool(c1) + tool(c2) + assistant
+    agent._append_session_message(user.id, sid, role="user", content="first")
+    agent._append_session_message(
+        user.id,
+        sid,
+        role="assistant",
+        tool_calls=[
+            _tc("c1", "search_restaurants", {}),
+            _tc("c2", "view_cart", {}),
+        ],
+    )
+    agent._append_session_message(
+        user.id, sid, role="tool", tool_call_id="c1", tool_name="search_restaurants", content='{"ok":true}'
+    )
+    agent._append_session_message(
+        user.id, sid, role="tool", tool_call_id="c2", tool_name="view_cart", content='{"ok":true}'
+    )
+    agent._append_session_message(user.id, sid, role="assistant", content="first reply")
+
+    # Add 12 more messages (so -14 lands right on tool(c1) or tool(c2)!)
+    for i in range(6):
+        agent._append_session_message(user.id, sid, role="user", content=f"q{i}")
+        agent._append_session_message(user.id, sid, role="assistant", content=f"a{i}")
+
+    trimmed = agent._load_session_messages(user.id, sid)
+    assert trimmed, "Expected non-empty trimmed history"
+    assert trimmed[0]["role"] == "user", f"Must start with user message, got {trimmed[0]['role']}"
+
+    # Verify EVERY tool_call has its matching tool response AND vice versa
+    pending_tc_ids: set[str] = set()
+    for msg in trimmed:
+        if msg["role"] == "assistant" and msg.get("tool_calls"):
+            pending_tc_ids.update(tc["id"] for tc in msg["tool_calls"])
+        elif msg["role"] == "tool":
+            assert msg["tool_call_id"] in pending_tc_ids, "Orphan tool result without preceding tool_call"
+            pending_tc_ids.discard(msg["tool_call_id"])
+    assert not pending_tc_ids, f"Unpaired tool_calls left in history: {pending_tc_ids}"

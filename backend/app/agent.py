@@ -620,7 +620,7 @@ def _load_session_messages(user_id: str, session_id: str) -> list[dict[str, Any]
         ).fetchall()
 
     messages: list[dict[str, Any]] = []
-    for row in rows[-MAX_HISTORY_MESSAGES:]:
+    for row in rows:
         msg: dict[str, Any] = {"role": row["role"], "content": row["content"] or ""}
         if row["tool_calls_json"]:
             msg["tool_calls"] = json.loads(row["tool_calls_json"])
@@ -629,7 +629,20 @@ def _load_session_messages(user_id: str, session_id: str) -> list[dict[str, Any]
         if row["tool_name"]:
             msg["name"] = row["tool_name"]
         messages.append(msg)
-    return messages
+
+    if len(messages) <= MAX_HISTORY_MESSAGES:
+        return messages
+
+    start = len(messages) - MAX_HISTORY_MESSAGES
+    while start < len(messages) and messages[start]["role"] != "user":
+        start += 1
+    # If the last MAX_HISTORY_MESSAGES contain no user message (e.g. long tool chain),
+    # walk backward to the nearest user message so we never orphan tool calls/results.
+    if start >= len(messages):
+        start = len(messages) - MAX_HISTORY_MESSAGES
+        while start > 0 and messages[start]["role"] != "user":
+            start -= 1
+    return messages[start:]
 
 
 def _append_session_message(
